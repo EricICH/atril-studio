@@ -4,6 +4,7 @@ import {
   Play, Square, Volume2, VolumeX, Sun, Moon, RotateCcw,
   AlertTriangle, Gamepad2, Headphones, Mic
 } from 'lucide-vue-next'
+import ConcertModeOverlay from '../components/ConcertModeOverlay.vue'
 import { useScoreStore } from '../stores/scoreStore'
 import { ScorePlayer } from '../core/audio/ScorePlayer'
 import { PitchDetector } from '../core/pitch/PitchDetector'
@@ -17,6 +18,8 @@ const pitchDetector = new PitchDetector()
 const evaluator = new PracticeEvaluator()
 
 const isPlaying = ref(false)
+const isConcertOpen = ref(false)
+
 const activePos = ref(null)
 const countInText = ref('')
 const startMeasure = ref(0)
@@ -193,6 +196,12 @@ function handleSelectMeasure(mIdx) {
   }
 }
 
+
+function openConcertMode() {
+  stopPlayback(false) // Detiene audio y micro previos para evitar conflictos
+  isConcertOpen.value = true
+}
+
 function handlePracticeWeakMeasure(mIdx) {
   startMeasure.value = mIdx
   startPlayback(mIdx)
@@ -233,6 +242,13 @@ onUnmounted(() => {
             >
               <Gamepad2 class="w-3.5 h-3.5" />
               <span>Modo Estudio</span>
+            </button>
+            <button
+              @click="openConcertMode"
+              class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+            >
+              <Maximize2 class="w-3.5 h-3.5" />
+              <span>Modo Concierto</span>
             </button>
           </div>
 
@@ -422,6 +438,13 @@ onUnmounted(() => {
     <p class="text-[11px] text-center text-slate-500">
       Consejo: haz clic sobre cualquier compás para arrancar desde ese punto. En Modo Juego, puedes practicar al 70% de tempo e ir subiendo.
     </p>
+
+    <!-- Pantalla completa de Modo Concierto y Ensayo -->
+    <ConcertModeOverlay
+      v-if="isConcertOpen && currentScore"
+      :score="currentScore"
+      @close="isConcertOpen = false"
+    />
   </div>
 
   <div v-else class="rounded-2xl border border-slate-800 bg-slate-900/50 p-8 text-center text-slate-400 text-sm">

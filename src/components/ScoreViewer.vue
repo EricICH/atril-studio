@@ -22,6 +22,7 @@ const props = defineProps({
   selectedPos: { type: Object, default: null },
   noteResults: { type: Object, default: () => ({}) },
   paperTheme: { type: String, default: 'light' },
+  evaluationMap: { type: Object, default: () => ({}) },
 })
 
 const emit = defineEmits(['select-measure', 'select-event'])
@@ -116,6 +117,7 @@ function renderScore() {
 
     if (svgEl) {
       const hitRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+      hitRect.setAttribute('data-measure-idx', String(mIdx))
       hitRect.setAttribute('x', String(x))
       hitRect.setAttribute('y', String(y + 15))
       hitRect.setAttribute('width', String(measureWidth))
@@ -229,6 +231,8 @@ function renderScore() {
     staveNotes.forEach((sn, eIdx) => {
       const el = sn.getSVGElement()
       if (el) {
+        el.setAttribute('data-measure-idx', String(mIdx))
+        el.setAttribute('data-event-idx', String(eIdx))
         el.style.cursor = 'pointer'
         el.addEventListener('click', (e) => {
           e.stopPropagation()
@@ -277,6 +281,7 @@ function renderScore() {
   })
 
   applyNoteResults(props.noteResults)
+  applyEvaluationMap(props.evaluationMap)
   updateSelectedNote(props.selectedPos)
   updateKaraokeCursor(props.activePos)
 }
@@ -334,10 +339,23 @@ function updateKaraokeCursor(pos) {
   }
 }
 
+function applyEvaluationMap(map) {
+  noteElementsMap.forEach(({ el }, key) => {
+    el.classList.remove('game-note-hit', 'game-note-partial', 'game-note-miss')
+    const status = map?.[key]
+    if (status === 'correct') el.classList.add('game-note-hit')
+    else if (status === 'warning') el.classList.add('game-note-partial')
+    else if (status === 'error') el.classList.add('game-note-miss')
+  })
+}
+
+watch(() => props.evaluationMap, (val) => applyEvaluationMap(val), { deep: true })
+
 watch(() => [props.score, props.paperTheme], () => renderScore(), { deep: true })
 watch(() => props.activePos, (val) => updateKaraokeCursor(val))
 watch(() => props.selectedPos, (val) => updateSelectedNote(val), { deep: true })
 watch(() => props.noteResults, (val) => applyNoteResults(val), { deep: true })
+
 
 onMounted(() => {
   renderScore()
