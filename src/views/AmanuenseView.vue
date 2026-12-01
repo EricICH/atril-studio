@@ -14,13 +14,16 @@ import {
   fillIncompleteMeasuresWithRests,
   exportToMusicXML,
 } from '../core/score/ScoreBuilder'
-import { AmanuenseEngine } from '../core/pitch/AmanuenseEngine'
+//import { AmanuenseEngine } from '../core/pitch/AmanuenseEngine'
+import { PolyphonicAmanuenseEngine } from '../core/pitch/PolyphonicAmanuenseEngine'
 import { ScorePlayer } from '../core/audio/ScorePlayer'
 import ScoreViewer from '../components/ScoreViewer.vue'
 
 const emit = defineEmits(['open-in-atril'])
 const store = useScoreStore()
-const amanuense = new AmanuenseEngine()
+const amanuense = new PolyphonicAmanuenseEngine()
+const isTranscribing = ref(false)
+const transcribeStatus = ref('')
 const player = new ScorePlayer()
 
 // Borrador editable de la partitura
@@ -37,6 +40,9 @@ const guitarOctaveFix = ref(false)
 const countInStatus = ref('')
 const liveBeat = ref(-1)
 const livePitch = ref(null)
+const waveformCanvas = ref(null)
+const liveVolumePct = ref(0)
+
 const micError = ref('')
 
 // Controles del Editor Manual
@@ -93,6 +99,44 @@ watch(
   },
   { immediate: true }
 )
+
+
+function drawWaveform(buffer, rms) {
+  // Porcentaje visual de señal (0 a 100%)
+  liveVolumePct.value = Math.min(100, Math.round(rms * 450))
+
+  const canvas = waveformCanvas.value
+  if (!canvas) return
+  const ctx = canvas.getContext('2d')
+  const { width, height } = canvas
+
+  ctx.fillStyle = '#020617' // slate-950
+  ctx.fillRect(0, 0, width, height)
+
+  // Línea central de referencia
+  ctx.strokeStyle = '#1e293b'
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  ctx.moveTo(0, height / 2)
+  ctx.lineTo(width, height / 2)
+  ctx.stroke()
+
+  // Onda de sonido en vivo
+  ctx.strokeStyle = rms > 0.015 ? '#34d399' : '#64748b' // verde esmeralda si capta sonido
+  ctx.lineWidth = 2
+  ctx.beginPath()
+
+  const step = Math.ceil(buffer.length / width)
+  for (let x = 0; x < width; x++) {
+    const sample = buffer[x * step] || 0
+    // Amplificamos visualmente un poco para ver bien guitarras acústicas
+    const y = (height / 2) - Math.max(-1, Math.min(1, sample * 2.5)) * (height / 2 - 4)
+    if (x === 0) ctx.moveTo(x, y)
+    else ctx.lineTo(x, y)
+  }
+  ctx.stroke()
+}
+
 
 function refreshWarnings() {
   draft.value.warnings = validateMeasures(draft.value)
@@ -214,13 +258,38 @@ function deleteSelectedEvent() {
 // Modo Amanuense: grabar micrófono en vivo
 async function toggleRecording() {
   micError.value = ''
+
   if (isRecording.value) {
-    amanuense.stop(true)
     isRecording.value = false
     countInStatus.value = ''
     liveBeat.value = -1
-    livePitch.value = null
-    refreshWarnings()
+    isTranscribing.value = true
+    transcribeStatus.value = 'Procesando grabación...'
+
+    try {
+      const events = await amanuense.stopAndTranscribe()
+      events.forEach((ev) => {
+        const notes = ev.isRest
+          ? []
+          : ev.midis.map((m) => midiToScoreNote(m, draft.value.keySignature))
+
+        appendDurationToMeasures(
+          draft.value.measures,
+          { isRest: ev.isRest, notes, beats: ev.beats },
+          draft.value.timeSignature
+        )
+      })
+      refreshWarnings()
+      saveBanner.value = events.length
+        ? `Transcripción lista: ${events.length} eventos (notas/acordes) añadidos.`
+        : 'No se detectaron notas claras. Acerca un poco más la guitarra al micrófono.'
+    } catch (err) {
+      console.error(err)
+      micError.value = 'Error al transcribir el audio con Basic Pitch. Verifica que public/models/basic-pitch/model.json exista.'
+    } finally {
+      isTranscribing.value = false
+      transcribeStatus.value = ''
+    }
     return
   }
 
@@ -236,18 +305,19 @@ async function toggleRecording() {
       octaveOffset: guitarOctaveFix.value ? 12 : 0,
       countIn: true,
       onCountIn: (beat, total) => {
-        countInStatus.value = beat > 0 ? `Cuenta regresiva: ${beat} / ${total}` : 'Grabando... toca o canta ahora'
+        countInStatus.value =
+          beat > 0
+            ? `Cuenta regresiva: ${beat} / ${total}`
+            : 'Grabando guitarra (melodía y acordes)... pulsa Detener al terminar'
       },
       onBeat: (beatIdx) => {
         liveBeat.value = beatIdx
       },
-      onPitchLive: (p) => {
-        livePitch.value = p
+      onProgress: (_pct, msg) => {
+        transcribeStatus.value = msg
       },
-      onChunkCommitted: ({ isRest, midi, beats }) => {
-        const notes = isRest ? [] : [midiToScoreNote(midi, draft.value.keySignature)]
-        appendDurationToMeasures(draft.value.measures, { isRest, notes, beats }, draft.value.timeSignature)
-        refreshWarnings()
+      onWaveform: (buffer, rms) => {
+        drawWaveform(buffer, rms)
       },
     })
   } catch {
@@ -290,8 +360,9 @@ function stopPreview() {
   activePos.value = null
 }
 
+
 function stopAll() {
-  if (isRecording.value) amanuense.stop(false)
+  if (isRecording.value) amanuense.cancel()
   isRecording.value = false
   stopPreview()
 }
@@ -484,23 +555,48 @@ onUnmounted(() => {
       <!-- Estado en vivo mientras graba el Amanuense -->
       <div
         v-if="isRecording"
-        class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-950 border border-rose-500/40 px-4 py-2.5 text-xs"
+        class="space-y-2.5 rounded-xl bg-slate-950 border border-rose-500/40 px-4 py-3 text-xs"
       >
-        <div class="font-semibold text-rose-300">{{ countInStatus }}</div>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="font-semibold text-rose-300">{{ countInStatus }}</div>
 
-        <!-- Luces de pulso del metrónomo -->
-        <div class="flex items-center gap-1.5">
-          <div
-            v-for="b in draft.timeSignature.numerator"
-            :key="b"
-            class="w-3 h-3 rounded-full transition-transform"
-            :class="liveBeat === b - 1 ? (b === 1 ? 'bg-amber-400 scale-125' : 'bg-indigo-400 scale-110') : 'bg-slate-800'"
-          />
+          <!-- Luces de pulso del metrónomo -->
+          <div class="flex items-center gap-1.5">
+            <div
+              v-for="b in draft.timeSignature.numerator"
+              :key="b"
+              class="w-3 h-3 rounded-full transition-transform"
+              :class="liveBeat === b - 1 ? (b === 1 ? 'bg-amber-400 scale-125' : 'bg-indigo-400 scale-110') : 'bg-slate-800'"
+            />
+          </div>
+
+          <!-- Indicador numérico de señal -->
+          <div class="flex items-center gap-2 font-mono text-slate-300">
+            <span>Señal:</span>
+            <div class="w-20 h-2 rounded-full bg-slate-800 overflow-hidden">
+              <div
+                class="h-full transition-all duration-75"
+                :class="liveVolumePct > 10 ? 'bg-emerald-400' : 'bg-slate-600'"
+                :style="{ width: `${liveVolumePct}%` }"
+              />
+            </div>
+            <span class="w-8 text-right text-emerald-300">{{ liveVolumePct }}%</span>
+          </div>
         </div>
 
-        <div class="font-mono text-emerald-300">
-          Captando: <strong>{{ livePitch ? `${livePitch.latin}${livePitch.octave}` : '...' }}</strong>
-        </div>
+        <!-- Gráfico de ondas en tiempo real -->
+        <canvas
+          ref="waveformCanvas"
+          width="600"
+          height="56"
+          class="w-full h-14 rounded-lg border border-slate-800 bg-slate-950"
+        />
+      </div>
+      <div
+        v-if="isTranscribing"
+        class="rounded-xl bg-indigo-950/60 border border-indigo-500/40 px-4 py-2.5 text-xs text-indigo-200 font-semibold"
+      >
+        {{ transcribeStatus }}
       </div>
     </section>
 
